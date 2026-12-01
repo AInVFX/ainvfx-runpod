@@ -1,5 +1,5 @@
 {
-  "_about": "Model files: a profile's are downloaded by bootstrap.sh at start (AINVFX_PROFILE names one profile or several joined by +, as image+train, or all), a training family's by train.py at its first run. A profile lists entries of files; @name includes another profile. train is no list here: it installs the trainers, and each run downloads the base files of its training family. A training family names its files by role. dir is the subfolder of ComfyUI/models. gated repos need HF_TOKEN. Sizes in GB, read on Hugging Face on 4, 10, 11, 15, 20, 23, 24, 28 and 29 October and on 10 and 15 November 2026.",
+  "_about": "Model files: a profile's are downloaded by bootstrap.sh at start (AINVFX_PROFILE names one profile or several joined by +, as image+train, or all), a training family's by train.py at its first run. A profile lists entries of files; @name includes another profile. `all` leaves out the profiles that not_in_all names: name one to have it (video+ltxbf16). train is no list here: it installs the trainers, and each run downloads the base files of its training family. A training family names its files by role. dir is the subfolder of ComfyUI/models. gated repos need HF_TOKEN. Sizes in GB, read on Hugging Face on 4, 10, 11, 15, 20, 23, 24, 28 and 29 October and on 10 and 15 November 2026.",
   "profiles": {
     "image": [
       "z_image_turbo",
@@ -87,8 +87,17 @@
       "ltx23_iclora_dubit",
       "seedvr2_7b_fp16",
       "rife"
+    ],
+    "ltxbf16": [
+      "ltx25_dev_bf16",
+      "ltx25_text_encoder_bf16",
+      "ltx25_video_vae",
+      "ltx25_audio_vae"
     ]
   },
+  "not_in_all": [
+    "ltxbf16"
+  ],
   "training": {
     "zimage": {
       "dit": "z_image_bf16",

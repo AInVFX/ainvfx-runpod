@@ -18,8 +18,8 @@
 # the pod's address can read it, so the address stays private.
 #
 # Environment variables, all optional (settings.env documents them; the defaults are the course's):
-#   AINVFX_PROFILE        image · 3d · video · train, several joined by + (image+3d), or all. Default image
-#   AINVFX_COMFY_TAG      the ComfyUI git tag or branch. Default v0.45.4
+#   AINVFX_PROFILE        image · 3d · video · ltxbf16 · train, several joined by + (image+3d), or all (without ltxbf16). Default image
+#   AINVFX_COMFY_TAG      the ComfyUI git tag or branch. Default v0.46.4
 #   AINVFX_PYTHON         default 3.13
 #   AINVFX_TORCH          the PyTorch packages, with pip flags if wanted. Default: torch torchvision torchaudio
 #   AINVFX_TORCH_INDEX    default https://download.pytorch.org/whl/cu130
@@ -56,7 +56,7 @@ if [ "$MODE" != "all" ]; then
 fi
 
 PROFILE="${AINVFX_PROFILE:-image}"
-TAG="${AINVFX_COMFY_TAG:-v0.45.4}"
+TAG="${AINVFX_COMFY_TAG:-v0.46.4}"
 PY="${AINVFX_PYTHON:-3.13}"
 TORCH="${AINVFX_TORCH:-torch torchvision torchaudio}"
 TORCH_INDEX="${AINVFX_TORCH_INDEX:-https://download.pytorch.org/whl/cu130}"
@@ -558,8 +558,8 @@ def resolve(name, seen=()):
             out.append(item)
     return out
 wanted = [p for p in re.split(r"[+,\s]+", sys.argv[2].strip()) if p]
-if "all" in wanted:
-    wanted = list(profiles)
+if "all" in wanted:                                   # all: every profile but those of not_in_all, unless named
+    wanted = [p for p in profiles if p not in spec.get("not_in_all", []) or p in wanted]
 unknown = [p for p in wanted if p not in profiles and p != "train"]   # train: the trainers, no file at start
 if unknown:
     sys.stderr.write("unknown profile(s) ignored: %s (known: %s)\n" % (", ".join(unknown), ", ".join(profiles)))

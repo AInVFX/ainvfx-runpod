@@ -260,6 +260,35 @@ class Units(unittest.TestCase):
         self.assertEqual(train.set_flag(["--a", "1"], "--a", "2"), ["--a", "2"])
         self.assertEqual(train.set_flag(["--a", "1"], "--b", "3"), ["--a", "1", "--b", "3"])
 
+    def test_the_sound_has_its_own_rank_and_learning_rate(self):
+        """ltx_av and ltx_mix train a sound LoRA beside the picture's: --audio-lr and --audio-rank set it, its alpha
+        follows its rank, the picture's flags stay; a recipe without sound refuses both options."""
+        stages, _ = train.parse_stages("ltx_mix", ["m1", "--dataset", "mix", "--audio-lr", "3e-5", "--audio-rank", "8",
+                                                   "--rank", "64"])
+        st = stages[0]
+        self.assertEqual((st["audio_lr"], st["audio_rank"], st["rank"]), (3e-5, 8, 64))
+        values = dict(checkpoint="/m/c", vae="/m/v", audio_vae="/m/a", text_encoder="/m/t", config="c.toml",
+                      prompts="p.txt", run="/r", name="n")
+        args = train.stage_commands("ltx_mix", st, values)[-1][1]
+        got = [train.arg_value(args, f) for f in ("--audio_lr", "--audio_dim", "--audio_alpha", "--network_dim",
+                                                  "--network_alpha", "--learning_rate")]
+        self.assertEqual(got, ["3e-05", "8", "8", "64", "64", "1e-4"])
+        plain = train.stage_commands("ltx_av", dict(steps=None, lr=None, rank=None, start=None), values)[-1][1]
+        self.assertEqual([train.arg_value(plain, f) for f in ("--audio_lr", "--audio_dim", "--audio_alpha")],
+                         ["5e-5", "16", "16"], "a stage recorded before the option (no key) keeps the recipe's sound")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            train.show_settings("ltx_mix", st)
+        shown = out.getvalue()
+        self.assertIn("sound lr", shown)
+        self.assertIn("from --audio-rank", shown)
+        for recipe in ("zimage", "moss", "ltx", "ltx_iclora"):
+            self.assertFalse(train.has_sound(recipe), recipe)
+            with self.assertRaises(SystemExit, msg=recipe), contextlib.redirect_stderr(io.StringIO()):
+                train.parse_stages(recipe, ["r", "--dataset", "d", "--audio-lr", "1e-5"])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            train.parse_stages("ltx_mix", ["r", "--dataset", "d", "--audio-rank", "0"])
+
     def test_configs_written_for_a_folder(self):
         """musubi-tuner's format for its recipes, with the fork's traps avoided (fps a decimal, one cache per
         block); sd-scripts' format for moss; both read back as blocks of the right kind."""

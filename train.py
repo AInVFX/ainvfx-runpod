@@ -326,11 +326,18 @@ def set_flag(args, flag, value):
     return out
 
 
-def with_rank(args, rank):
+def with_rank(args, rank, dim_flag="--network_dim", alpha_flag="--network_alpha"):
     """Rank and alpha change by the same factor: the trainer scales every LoRA update by alpha / rank, so changing
-    the rank alone would change the learning speed. The learning rate is the speed setting."""
-    dim, alpha = int(arg_value(args, "--network_dim")), float(arg_value(args, "--network_alpha"))
-    return set_flag(set_flag(args, "--network_dim", str(rank)), "--network_alpha", "{:g}".format(alpha * rank / dim))
+    the rank alone would change the learning speed. The learning rate is the speed setting. The sound of ltx_av and
+    ltx_mix has its own pair, --audio_dim and --audio_alpha."""
+    dim, alpha = int(arg_value(args, dim_flag)), float(arg_value(args, alpha_flag))
+    return set_flag(set_flag(args, dim_flag, str(rank)), alpha_flag, "{:g}".format(alpha * rank / dim))
+
+
+def has_sound(recipe):
+    """True for the recipes that train a sound LoRA beside the picture's (ltx_av, ltx_mix): --audio-lr and
+    --audio-rank set it."""
+    return "--audio_dim" in RECIPES[recipe]["args"]
 
 
 def fill(args, values):
@@ -949,6 +956,10 @@ def parse_stages(recipe, argv):
     p.add_argument("--steps", type=int, help="the number of training steps (the recipe's own otherwise)")
     p.add_argument("--lr", type=float, help="the learning rate (the recipe's own otherwise)")
     p.add_argument("--rank", type=int, help="the LoRA's rank; alpha changes by the same factor")
+    p.add_argument("--audio-lr", dest="audio_lr", type=float,
+                   help="ltx_av and ltx_mix: the sound's learning rate (the recipe's own otherwise); --lr sets the picture's")
+    p.add_argument("--audio-rank", dest="audio_rank", type=int,
+                   help="ltx_av and ltx_mix: the sound's rank, its alpha by the same factor; --rank sets the picture's")
     p.add_argument("--from", dest="start", metavar="RUN_OR_CHECKPOINT",
                    help="start from these weights: a run's name (its final LoRA) or a checkpoint's file name; with --steps")
     p.add_argument("--trigger", help="the trigger word of the third sample prompt (read from the captions otherwise)")
@@ -968,15 +979,19 @@ def parse_stages(recipe, argv):
                 "the run".format(recipe, a.run))
         if i and a.trigger:
             die("--trigger goes with the first run")
-        if (a.steps is not None and a.steps < 1) or (a.rank is not None and a.rank < 1) or (a.lr is not None and a.lr <= 0):
-            die("--steps, --rank and --lr take positive numbers")
+        if (a.steps is not None and a.steps < 1) or (a.rank is not None and a.rank < 1) or (a.lr is not None and a.lr <= 0) \
+                or (a.audio_rank is not None and a.audio_rank < 1) or (a.audio_lr is not None and a.audio_lr <= 0):
+            die("--steps, --rank, --lr, --audio-rank and --audio-lr take positive numbers")
+        if (a.audio_lr or a.audio_rank) and not has_sound(recipe):
+            die("--audio-lr and --audio-rank set the sound of ltx_av and ltx_mix; {} trains no sound: use --lr and "
+                "--rank".format(recipe))
         dataset = a.dataset or (stages[-1]["dataset"] if stages else None)
         if not dataset:
             die("which data? --dataset NAME (a folder of /workspace/dataset) or --dataset FILE.toml")
         if a.start and not a.steps:
             die("--from needs --steps N: the steps of the new run, whose count starts at 0")
-        stages.append(dict(name=a.run, dataset=dataset, steps=a.steps, lr=a.lr, rank=a.rank,
-                           start=resolve_from(a.start, earlier) if a.start else None))
+        stages.append(dict(name=a.run, dataset=dataset, steps=a.steps, lr=a.lr, rank=a.rank, audio_lr=a.audio_lr,
+                           audio_rank=a.audio_rank, start=resolve_from(a.start, earlier) if a.start else None))
         earlier.append(a.run)
     return stages, first.trigger
 
@@ -997,6 +1012,10 @@ def stage_commands(recipe, stage, values):
         args = set_flag(args, "--learning_rate", "{:g}".format(stage["lr"]))
     if stage["rank"]:
         args = with_rank(args, stage["rank"])
+    if stage.get("audio_lr"):                   # .get: a stage that train prep of 1.9.0 recorded has no such key
+        args = set_flag(args, "--audio_lr", "{:g}".format(stage["audio_lr"]))
+    if stage.get("audio_rank"):
+        args = with_rank(args, stage["audio_rank"], "--audio_dim", "--audio_alpha")
     if stage["start"]:
         args = set_flag(args, "--network_weights", stage["start"])
     if r.get("trainer") == "sd-scripts":
@@ -1214,6 +1233,14 @@ def show_settings(recipe, st):
              "--lr" if st["lr"] else "the recipe"),
             ("rank", rank, "--rank" if st["rank"] else "the recipe"),
             ("alpha", "{:g}".format(alpha * rank / dim), "--rank: alpha follows it" if st["rank"] else "the recipe")]
+    if has_sound(recipe):                        # the sound's own LoRA: its learning rate, rank and alpha
+        adim, aalpha = int(arg_value(args, "--audio_dim")), float(arg_value(args, "--audio_alpha"))
+        arank, alr = st.get("audio_rank") or adim, st.get("audio_lr")
+        rows += [("sound lr", "{:g}".format(alr) if alr else arg_value(args, "--audio_lr"),
+                  "--audio-lr" if alr else "the recipe"),
+                 ("sound rank", arank, "--audio-rank" if st.get("audio_rank") else "the recipe"),
+                 ("sound alpha", "{:g}".format(aalpha * arank / adim),
+                  "--audio-rank: alpha follows it" if st.get("audio_rank") else "the recipe")]
     say("settings of {} (recipe {}):".format(st["name"], recipe))
     for name, value, source in rows:
         say("  {:<14} {:<8} from {}".format(name, value, source))

@@ -77,18 +77,21 @@ python pod.py down               # downloads, then terminates: billing stops
 
 ## Profiles
 
-A profile is a set of models in [`models.json`](models.json), with the custom nodes [`custom_nodes.json`](custom_nodes.json) lists under its name. `train` is the exception: it installs the trainers, and each run downloads its own base files. Join several with `+` (`up image+3d`), or ask for `all`. A profile downloads only its own files: `video` does not include `image`.
+A profile is a set of models in [`models.json`](models.json), with the custom nodes [`custom_nodes.json`](custom_nodes.json) lists under its name. `train` is the exception: it installs the trainers, and each run downloads its own base files. Join several with `+` (`up image+3d`), or ask for `all`, which leaves out `ltxbf16`. A profile downloads only its own files: `video` does not include `image`.
 
 | Profile | Contents | GPU `up` rents | Models | Container disk |
 |---|---|---|---|---|
 | `image` | Z-Image, Qwen-Image-Edit, ControlNet, SAM 3.1, BiRefNet, SeedVR2, the Qwen-Image-2512 panorama set, FLUX 3 Image Klein, MOSS-Image and its colour and depth control | RTX 5090 (32 GB) | 118 GB | 170 GB |
 | `3d` | TRELLIS.2, Pixal3D, TripoSplat and Idol, SAM 3D Body, MoGe, BiRefNet | RTX 5090 | 36 GB | 100 GB |
 | `video` | LTX 2.5 and its IC-LoRAs (LoRAs that follow a reference video: ainvfx-fluid and LTX Ripple among them), the distilled LoRA (the second stage of a two-stage render, when the full model makes the first), SDPose (the pose reader for union control), SeedVR2 7B fp16, RIFE | RTX PRO 6000 (96 GB) | 113 GB | 160 GB |
+| `ltxbf16` | LTX 2.5's dev model and its text encoder in bf16, the full-precision files (`video` has them in int8), with the two VAEs; beside `video`: `up video+ltxbf16`. Not in `all` | RTX PRO 6000 | 70 GB | 120 GB |
 | `train` | the two trainers ([Training a LoRA](#training-a-lora)) | RTX PRO 6000 | none at start, up to 70 GB per run | 190 GB |
 | `image+3d` | | RTX 5090 | 152 GB | 210 GB |
 | `image+video` | | RTX PRO 6000 | 231 GB | 300 GB |
 | `image+train` | | RTX PRO 6000 | 118 GB, then up to 70 GB per run | 320 GB |
 | `video+train` | | RTX PRO 6000 | 113 GB, then up to 68 GB per run | 310 GB |
+| `video+ltxbf16` | | RTX PRO 6000 | 181 GB | 240 GB |
+| `image+video+ltxbf16` | | RTX PRO 6000 | 299 GB | 380 GB |
 | `all` | | RTX PRO 6000 | 265 GB, then up to 68 GB per run | 490 GB |
 
 A combination rents the GPU of its largest profile. The disk is 115% of the models plus 30 GB for the environment, rounded up to 10 GB and never under 100 GB. With `train`, it counts the largest recipe's base files, plus 70 GB for the trainers, the caption model, caches and checkpoints. `up` computes the disk from the list the pod will download, yours included, and prints it before it creates anything; `--disk` overrides it.
@@ -110,7 +113,7 @@ Three ways to change a value, from the most lasting to the most temporary:
 | Variable | Default | What it sets |
 |---|---|---|
 | `AINVFX_PROFILE` | `image` | The profiles to download. `up <profiles>` sets it for you |
-| `AINVFX_COMFY_TAG` | `v0.45.4` | The ComfyUI release: a git tag, or a branch (`master` for the latest commit) |
+| `AINVFX_COMFY_TAG` | `v0.46.4` | The ComfyUI release: a git tag, or a branch (`master` for the latest commit) |
 | `AINVFX_PYTHON` | `3.13` | The Python of the pod's environment, installed by uv |
 | `AINVFX_TORCH` | `torch torchvision torchaudio` | The PyTorch packages, with pip flags if wanted (`--pre ...` for nightlies) |
 | `AINVFX_TORCH_INDEX` | `https://download.pytorch.org/whl/cu130` | The wheel index PyTorch comes from (`.../whl/nightly/cu130` for nightlies) |
@@ -260,8 +263,10 @@ outputs/<pod name>/
 |---|---|
 | `--dataset NAME` | a folder of `/workspace/dataset`; or `--dataset FILE.toml`, a dataset config for several folders or other settings |
 | `--steps N` | the number of training steps |
-| `--lr X` | the learning rate: how fast the LoRA learns |
-| `--rank N` | the LoRA's rank (its size); alpha changes by the same factor, so the learning speed stays the same |
+| `--lr X` | the learning rate: how fast the LoRA learns (the picture's, in `ltx_av` and `ltx_mix`) |
+| `--rank N` | the LoRA's rank (its size); alpha changes by the same factor, so the learning speed stays the same (the picture's, in `ltx_av` and `ltx_mix`) |
+| `--audio-lr X` | `ltx_av` and `ltx_mix`: the sound's learning rate ([The sound's own settings](#stills-clips-and-sound-in-one-run)) |
+| `--audio-rank N` | `ltx_av` and `ltx_mix`: the sound's rank; its alpha changes by the same factor |
 | `--from RUN` | start from the final LoRA of an earlier run of the same recipe and rank, or from one of its checkpoints by file name; with `--steps`. The trainer's log line `load network weights` lists any key that did not load |
 | `--trigger WORD` | the trigger word of the third sample prompt, when the captions do not start with it |
 | `--then RUN [options]` | another stage after this one, in the same background run |
@@ -361,6 +366,7 @@ Before any GPU time, `train` checks the mix:
 
 - **The share of steps with sound.** In each pass over the dataset, the trainer takes every file once, so the share of steps with sound is the share of files with sound. Many stills slow the sound down. The trainer's guide aims at 30 to 50% of steps with sound. `train` repeats the clips and the sound files, up to 10 times in each pass, until at least 30% of the steps have sound, and writes the repeats in the run's `dataset.toml` (`num_repeats`). `--audio_batch_probability 0.4` then spreads the steps with sound through each pass.
 - **A clip without a sound track** trains the picture only. The trainer's sound cache counts it as failed (`No audio stream found`), so `train` names those clips first.
+- **The sound's own settings.** `ltx_av` and `ltx_mix` train two LoRAs in one file: the picture's at rank 32, alpha 32 and a learning rate of 1e-4, the sound's at rank 16, alpha 16 and 5e-5, lower because the sound learns faster than the picture (the trainer's guide). `--lr` and `--rank` change the picture's; `--audio-lr` and `--audio-rank` change the sound's, its alpha following its rank. The trainer gives the sound's settings to every module whose name contains `audio_`, the two attentions between picture and sound included. `train prep` shows both sets before anything starts.
 - **No sound at all** stops the run, since the recipe trains the sound too. For the picture alone, train `ltx_images` on the stills, then `ltx` on the clips with `--from` the first run.
 - **A file without its caption**: a still is left out; a clip or a sound file stops the run, since the trainer would stop on it.
 - **Clips of any length** count: the recipe reads each clip whole, up to 121 frames ([Clips of several lengths](#clips-of-several-lengths)).

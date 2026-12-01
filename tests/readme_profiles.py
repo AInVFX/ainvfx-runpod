@@ -11,7 +11,7 @@ from test_repo import MODELS, ROOT, gb, keys_of, pod   # the same helpers as the
 
 def cells_for(label):
     """The Models and Container disk cells of one row: `image+train` -> ("118 GB, then up to 70 GB per run", "320 GB")."""
-    profiles = pod.parse_profiles(label)
+    profiles = pod.parse_profiles(label, None, MODELS.get("not_in_all") or ())
     keys = keys_of(profiles)
     start = round(gb(keys))
     models = "{} GB".format(start) if start else "none at start"

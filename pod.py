@@ -106,9 +106,10 @@ PROFILES = {
     "image": dict(vram=32, gpu="NVIDIA GeForce RTX 5090"),
     "3d":    dict(vram=32, gpu="NVIDIA GeForce RTX 5090"),
     "video": dict(vram=96, gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition"),
+    "ltxbf16": dict(vram=96, gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition"),
     "train": dict(vram=96, gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition"),
 }
-PROFILE_ORDER = ["image", "3d", "video", "train"]
+PROFILE_ORDER = ["image", "3d", "video", "ltxbf16", "train"]
 # A profile of a models list of your own (a fork, --models-url) that PROFILES does not name rents the image profile's GPU.
 OTHER_PROFILE = dict(vram=32, gpu="NVIDIA GeForce RTX 5090")
 # Beside the GPUs that fit the profile, `up` offers a few others in stock, created only when you choose one by number:
@@ -145,7 +146,7 @@ POD_INPUT = os.environ.get("AINVFX_POD_INPUT", "/workspace/ComfyUI/input")     #
 POD_DATASET = os.environ.get("AINVFX_POD_DATASET", "/workspace/dataset")       # and its training datasets
 POD_TRAIN = os.environ.get("AINVFX_POD_TRAIN", "/usr/local/bin/train")         # and the train command bootstrap.sh writes
 POD_MODELS = os.environ.get("AINVFX_POD_MODELS", "/workspace/ComfyUI/models")  # and its model folders
-# ComfyUI's own model folders (folder_paths.py at v0.45.4), and the other names people give some of them
+# ComfyUI's own model folders (folder_paths.py at v0.46.4), and the other names people give some of them
 MODEL_FOLDERS = ("audio_encoders", "background_removal", "checkpoints", "classifiers", "clip_vision", "configs",
                  "controlnet", "datasets", "detection", "diffusers", "diffusion_models", "embeddings",
                  "frame_interpolation", "geometry_estimation", "gligen", "hypernetworks", "latent_upscale_models",
@@ -252,15 +253,15 @@ def load_settings():
     return values
 
 
-def parse_profiles(text, names=None):
+def parse_profiles(text, names=None, not_in_all=()):
     """`image`, `image+3d`, `image,video,train` or `all` -> the profiles named, no duplicate, in order: the course's
     first (PROFILE_ORDER), then the others of the models list. `names` are the profiles of that list; default the
-    course's four."""
+    course's. `all` leaves out the profiles of `not_in_all` (the models list's `not_in_all`): they come only when named."""
     names = names or PROFILE_ORDER
     order = [p for p in PROFILE_ORDER if p in names] + [p for p in names if p not in PROFILE_ORDER]
     parts = [p.strip().lower() for p in re.split(r"[+,\s]+", (text or "image").strip()) if p.strip()]
     if "all" in parts:
-        return order
+        return [p for p in order if p not in not_in_all] + [p for p in order if p in not_in_all and p in parts]
     unknown = [p for p in parts if p not in order]
     if unknown:
         die("unknown profile(s): {}. Known: {}, joined by + (image+3d), or all.".format(
@@ -1639,7 +1640,7 @@ def cmd_up(args):
     repo = (env.get("AINVFX_REPO_RAW") or REPO_RAW).rstrip("/")   # where the pod takes its files, as bootstrap.sh does
     models_url = env.get("AINVFX_MODELS_URL") or repo + "/models.json"
     models = read_models(models_url)          # its profiles are the ones `up` accepts
-    profiles = parse_profiles(args.profile, profile_names(models))
+    profiles = parse_profiles(args.profile, profile_names(models), models.get("not_in_all") or ())
     profile = "+".join(profiles)              # `image+3d`: the value AINVFX_PROFILE carries
     slug = profile.replace("+", "-")
     api_key(cfg)

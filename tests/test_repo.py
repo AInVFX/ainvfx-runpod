@@ -90,6 +90,13 @@ class Repo(unittest.TestCase):
         self.assertEqual(sorted(pod.PROFILES), sorted(pod.profile_names(MODELS)))
         self.assertEqual(sorted(pod.PROFILE_ORDER), sorted(pod.profile_names(MODELS)))
 
+    def test_not_in_all_names_profiles_of_the_list(self):
+        """The profiles that `all` leaves out exist, and `all` on the course's list leaves them out."""
+        out = MODELS.get("not_in_all") or []
+        self.assertTrue(all(p in MODELS["profiles"] for p in out), out)
+        every = pod.parse_profiles("all", pod.profile_names(MODELS), out)
+        self.assertFalse(set(out) & set(every))
+
     def test_custom_nodes_name_profiles_and_git_urls(self):
         """custom_nodes.json lists, under a profile's name, git URLs that bootstrap.sh clones: each once, never a
         profile the course does not have."""
@@ -126,7 +133,7 @@ class Repo(unittest.TestCase):
         self.assertTrue(rows)
         for cells in rows:
             label = cells[0].strip("`")
-            profiles = pod.parse_profiles(label)
+            profiles = pod.parse_profiles(label, None, MODELS.get("not_in_all") or ())
             spec, keys = pod.profile_spec(profiles, MODELS), keys_of(profiles)
             start = round(gb(keys))
             self.assertIn("{} GB".format(start) if start else "none at start", cells[-2], label + FIX)

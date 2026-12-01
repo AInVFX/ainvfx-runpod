@@ -925,11 +925,16 @@ class Helpers(unittest.TestCase):
 
     def test_combined_profiles(self):
         """Atomic profiles that combine. The GPU follows the profile that needs the most VRAM (the disk: test_the_disk_rule);
-        `all` is every profile; an unknown profile is refused."""
+        `all` is every profile but those the models list keeps out of it (not_in_all), which come when named; an
+        unknown profile is refused."""
         self.assertEqual(pod.parse_profiles("image"), ["image"])
         self.assertEqual(pod.parse_profiles("3d+image"), ["image", "3d"])
         self.assertEqual(pod.parse_profiles("image, video,train"), ["image", "video", "train"])
-        self.assertEqual(pod.parse_profiles("all"), ["image", "3d", "video", "train"])
+        self.assertEqual(pod.parse_profiles("all"), ["image", "3d", "video", "ltxbf16", "train"])
+        self.assertEqual(pod.parse_profiles("all", None, ["ltxbf16"]), ["image", "3d", "video", "train"])
+        self.assertEqual(pod.parse_profiles("all+ltxbf16", None, ["ltxbf16"]), ["image", "3d", "video", "train", "ltxbf16"])
+        self.assertEqual(pod.parse_profiles("ltxbf16+video"), ["video", "ltxbf16"])
+        self.assertEqual(pod.profile_spec(["video", "ltxbf16"])["gpu"], "NVIDIA RTX PRO 6000 Blackwell Server Edition")
         self.assertEqual(pod.profile_spec(["image"])["gpu"], "NVIDIA GeForce RTX 5090")
         self.assertEqual(pod.profile_spec(["image", "3d"])["gpu"], "NVIDIA GeForce RTX 5090")
         self.assertEqual(pod.profile_spec(["image", "video"])["gpu"], "NVIDIA RTX PRO 6000 Blackwell Server Edition")
@@ -1073,7 +1078,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(pod.profile_spec(["train"])["gb"], round(largest), "the course's list: its largest family")
 
     def test_profiles(self):
-        self.assertEqual(sorted(pod.PROFILES), ["3d", "image", "train", "video"])
+        self.assertEqual(sorted(pod.PROFILES), ["3d", "image", "ltxbf16", "train", "video"])
 
     def test_names_match_exactly(self):
         """`up` names a pod ainvfx-<profiles>-<MMDD-HHMM>, or ainvfx-<profiles>-<its --name>: only those match."""
