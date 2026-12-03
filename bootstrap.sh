@@ -5,8 +5,9 @@
 # Every line it prints starts with [AINVFX]. In order:
 #   0. Runpod's own /start.sh in the background: SSH and JupyterLab are up within seconds
 #   1. health check: GPU and driver (580 or newer), disk write and read speed
-#   2. install: uv, Python, PyTorch for CUDA 13.0, ComfyUI at a pinned tag, the Manager, the custom nodes
+#   2. install: uv, Python, PyTorch for CUDA 13.0, ComfyUI at a pinned tag, the Manager, Comfy Agent, the custom nodes
 #   3. start ComfyUI for Runpod's proxy on port 8188           -> COMFYUI UP, PROXY OK
+#      with AINVFX_COMFY_AGENT=1: Comfy Agent too              -> AGENT ON
 #   4. the models of the profile, from models.json             -> MODELS DONE
 #      with the profile train: the trainers and the train command  -> TRAINERS OK
 #   5. one MOSS-Image test image (a thank-you poster)          -> SELFTEST OK, then READY
@@ -28,6 +29,8 @@
 #                         for the profile. Default: none
 #   AINVFX_HEALTHCHECK    1 measures the disk (default); 0 skips it
 #   AINVFX_SELFTEST       1 renders the test image (default); 0 skips it
+#   AINVFX_COMFY_AGENT    1 starts ComfyUI with Comfy Agent (--enable-agent), for a page opened through
+#                         `pod.py tunnel`; 0 starts it without (default). The agent is installed either way
 #   AINVFX_REPO_RAW       the raw address of the repository folder this script comes from, without a trailing
 #                         slash: a release, a branch or a fork. models.json, custom_nodes.json and train.py come
 #                         from there too.
@@ -57,6 +60,7 @@ fi
 
 PROFILE="${AINVFX_PROFILE:-image}"
 TAG="${AINVFX_COMFY_TAG:-v0.47.1}"
+COMFY_AGENT="${AINVFX_COMFY_AGENT:-0}"
 PY="${AINVFX_PYTHON:-3.13}"
 TORCH="${AINVFX_TORCH:-torch torchvision torchaudio}"
 TORCH_INDEX="${AINVFX_TORCH_INDEX:-https://download.pytorch.org/whl/cu130}"
@@ -406,6 +410,13 @@ if [ ! -f "$MARK" ] || [ ! -f $COMFY/main.py ]; then
   if [ -f $COMFY/manager_requirements.txt ]; then
     uvi -r $COMFY/manager_requirements.txt || warn "the Manager could not be installed, so ComfyUI shows no Extensions button. On the pod: uv pip install -r $COMFY/manager_requirements.txt, then restart ComfyUI"
   fi
+  # Comfy Agent, Comfy's agent panel (a ComfyUI with agent_requirements.txt: v0.47 and later). Installed whatever
+  # AINVFX_COMFY_AGENT says, as the Manager is: ComfyUI loads it only with --enable-agent. The file names a bare
+  # comfy-agent, which brings no comfy-cli, and the agent does not start without one: the go-nonfree extra adds
+  # comfy-agent-go at the same version and the comfy-cli build it is tested with, as ComfyUI's own log says to install it.
+  if [ -f $COMFY/agent_requirements.txt ]; then
+    uvi -r $COMFY/agent_requirements.txt "comfy-agent[go-nonfree]" || warn "Comfy Agent could not be installed, so ComfyUI cannot start it. On the pod: uv pip install -r $COMFY/agent_requirements.txt 'comfy-agent[go-nonfree]', then restart ComfyUI"
+  fi
   uvi -U huggingface_hub || warn "huggingface_hub install failed: model downloads will fail"
   # the custom nodes (the profile's, then AINVFX_CUSTOM_NODES): cloned into custom_nodes, their requirements installed
   for url in $NODES; do
@@ -468,9 +479,18 @@ elif grep -q '^network_mode' "$MANAGER_CFG"; then
 else
   printf 'network_mode = personal_cloud\n' >> "$MANAGER_CFG"
 fi
+# ComfyUI's flags. Comfy Agent (--enable-agent) when AINVFX_COMFY_AGENT is 1 and this ComfyUI has it: an older tag
+# stops on a flag it does not know. The agent answers a page opened on the pod's own address only (pod.py tunnel).
+COMFY_FLAGS=(--listen 0.0.0.0 --port "$PORT" --enable-manager --preview-method auto)
+if [ "$COMFY_AGENT" = "1" ]; then
+  if [ -f $COMFY/agent_requirements.txt ]; then
+    COMFY_FLAGS+=(--enable-agent)
+  else
+    warn "AINVFX_COMFY_AGENT=1, but ComfyUI $TAG has no Comfy Agent (v0.47.0 and later have it): ComfyUI starts without it"
+  fi
+fi
 if ! curl -fs "http://127.0.0.1:$PORT/system_stats" >/dev/null 2>&1; then
-  (cd $COMFY && nohup python main.py --listen 0.0.0.0 --port $PORT --enable-manager --preview-method auto \
-     >> $ROOT/comfy.log 2>&1 &)
+  (cd $COMFY && nohup python main.py "${COMFY_FLAGS[@]}" >> $ROOT/comfy.log 2>&1 &)
   for _ in $(seq 1 60); do
     sleep 3
     curl -fs "http://127.0.0.1:$PORT/system_stats" >/dev/null 2>&1 && break
@@ -490,6 +510,21 @@ if curl -fs "http://127.0.0.1:$PORT/system_stats" >/dev/null 2>&1; then
   else
     warn "the proxy address does not answer yet ($PROXY): it can take a minute after COMFYUI UP"
   fi
+  # Comfy Agent starts in about 15 s after ComfyUI; its state is the `agent` value of /features.
+  case " ${COMFY_FLAGS[*]} " in *" --enable-agent "*)
+    AGENT_STATE=""
+    for _ in $(seq 1 30); do
+      AGENT_STATE=$(curl -fs "http://127.0.0.1:$PORT/features" 2>/dev/null | python -c 'import json, sys
+a = json.load(sys.stdin).get("agent") or {}
+print(a.get("state", ""), a.get("reason") or "")' 2>/dev/null)
+      case "$AGENT_STATE" in ready*|failed*) break ;; esac
+      sleep 2
+    done
+    case "$AGENT_STATE" in
+      ready*) say "AGENT ON · Comfy Agent answers a page opened on the pod's own address only: python pod.py tunnel, then http://127.0.0.1:8188" ;;
+      *) warn "Comfy Agent did not start (${AGENT_STATE:-no answer}): the lines with [agent-event] in $ROOT/comfy.log say why" ;;
+    esac ;;
+  esac
 else
   warn "ComfyUI did not start within 3 minutes: read $ROOT/comfy.log (JupyterLab or ssh)"
 fi

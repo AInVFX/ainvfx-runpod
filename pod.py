@@ -18,6 +18,8 @@ One file, Python 3.8 or newer, standard library only. Windows, macOS and Linux.
                                    --when-done waits first for the training run in progress on the pod to end,
                                    downloading its new files every 5 minutes meanwhile
   python pod.py ssh [pod]          a terminal on the pod
+  python pod.py tunnel [pod]       ComfyUI on the pod at http://127.0.0.1:8188 on this computer, through SSH, until
+                                   Ctrl+C: the address for comfy-mcp, and for Comfy Agent (AINVFX_COMFY_AGENT=1)
   python pod.py train [pod] ...    the pod's train command, run from here: train caption, train prep, train <recipe>,
                                    train log, train status, train stop (the same words as on the pod)
   python pod.py list               every pod of your account
@@ -100,6 +102,7 @@ PULL_SUMMARY = env_num("AINVFX_PULL_SUMMARY", "15")        # seconds between two
 HEARTBEAT = env_num("AINVFX_HEARTBEAT", "60")              # seconds of silence before a "waiting" line
 STALL_MINUTES = env_num("AINVFX_STALL_MINUTES", "8", float)  # no container this long after creation: warn
 RATE_RETRIES = 5   # a 429 from the Runpod API is retried after Retry-After, or 2, 4, 8, 16, 32 s
+TUNNEL_WAIT = env_num("AINVFX_TUNNEL_WAIT", "30")          # `tunnel`: seconds for ComfyUI to answer through it
 
 # Each profile names its preferred GPU and the least VRAM it needs; a combination takes the largest.
 PROFILES = {
@@ -1569,7 +1572,7 @@ def cmd_setup(args):
         say("   secret '{}': {}. To store a token:  python pod.py setup --hf-token".format(
             HF_SECRET, "present" if found else "absent" if found is False else "unknown (the key cannot list secrets)"))
 
-    say("\n4. SSH key (optional: only for `pod.py ssh`; everything else goes through the browser).")
+    say("\n4. SSH key (optional: for `pod.py ssh` and `pod.py tunnel`; everything else goes through the browser).")
     if shutil.which("ssh") and shutil.which("ssh-keygen"):
         register_ssh_key(cfg, args.yes)
     else:
@@ -3246,6 +3249,86 @@ def cmd_ssh(args):
     sys.exit(subprocess.call(cmd))
 
 
+def port_taken(port):
+    """True when a program on this computer already answers at 127.0.0.1:port (your own ComfyUI, on 8188)."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+def tunnel_command(cfg, pod, port):
+    """The ssh command that makes ComfyUI on the pod (127.0.0.1:8188 there) answer at 127.0.0.1:port on this computer.
+    None when the pod has no public SSH port: Runpod's SSH proxy carries a shell, never a port forward. For ComfyUI the
+    tunnel's requests come from the pod itself, which Comfy Agent requires; comfy-mcp needs a local address too."""
+    kind, host, ssh_port, user = pod_ssh(pod)
+    if kind != "direct":
+        return None
+    cmd = ["ssh", "-N", "-L", "{}:127.0.0.1:{}".format(port, COMFY_PORT), "-p", str(ssh_port),
+           "-o", "StrictHostKeyChecking=accept-new", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30"]
+    if cfg.get("ssh_key"):
+        cmd += ["-i", cfg["ssh_key"]]
+    return cmd + ["{}@{}".format(user, host)]
+
+
+def local_answers(url):
+    """True when ComfyUI answers at this address of this computer (no HTTP proxy of the environment in between)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url + "/system_stats", timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def cmd_tunnel(args):
+    cfg = load_config()
+    _, rec = which_pod(cfg, args.profile)
+    pod = get_pod(cfg, rec["id"])
+    if not shutil.which("ssh"):
+        die("this computer has no ssh command. Windows: Settings, System, Optional features, add OpenSSH Client; "
+            "macOS and Linux have it.")
+    cmd = tunnel_command(cfg, pod, args.port)
+    if not cmd:
+        if not pod_ssh(pod)[0]:
+            die("no SSH address yet (the pod is {}): try again in a minute.".format(pod_status(pod)))
+        die("this pod has no public SSH port, and Runpod's SSH proxy carries no tunnel. Pods on Secure Cloud have "
+            "one: python pod.py down, then python pod.py up, without --community.")
+    if port_taken(args.port):
+        die("port {} is already used on this computer (your own ComfyUI?). Close that program, or take another port: "
+            "python pod.py tunnel {} --port {}".format(args.port, args.profile or rec["id"], args.port + 2))
+    local = "http://127.0.0.1:{}".format(args.port)
+    say(" ".join(cmd))
+    proc = subprocess.Popen(cmd)
+    try:
+        deadline, answered = time.time() + TUNNEL_WAIT, False
+        while not answered and time.time() < deadline and proc.poll() is None:
+            answered = local_answers(local)
+            if not answered:
+                time.sleep(1)
+        if proc.poll() is not None:
+            die("the tunnel closed (ssh ended with code {}): the lines above say why. A refused key: python pod.py "
+                "setup registers yours, then the next pod has it.".format(proc.returncode))
+        if answered:
+            say("ComfyUI answers at {} on this computer until Ctrl+C.".format(local))
+        else:
+            say("The tunnel is open, but ComfyUI does not answer through it yet: it starts with the pod "
+                "(python pod.py logs). Its address here: {}".format(local))
+        say("Open it in your browser, or give it to comfy-mcp. Comfy Agent works there on a pod started with "
+            "AINVFX_COMFY_AGENT=1 (README: Comfy Agent).")
+        say("Next:  Ctrl+C closes the tunnel; the pod keeps running until python pod.py down")
+        code = proc.wait()
+    except KeyboardInterrupt:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait()
+        say("\nTunnel closed. The pod keeps running: python pod.py down downloads, then terminates it.")
+        sys.exit(0)
+    say("The tunnel closed (ssh ended with code {}). The pod keeps running: python pod.py tunnel opens it again.".format(code))
+    sys.exit(code or 1)
+
+
 # ----------------------------------------------------------------------------- train, from this computer
 TRAIN_WORDS = ("recipes", "recipe", "caption", "prep", "log", "status", "stop", "_run", "help")   # the pod's train: not a run
 PREP_FILES = ("dataset.toml", "prompts.txt")                                         # what `train prep` downloads
@@ -3601,6 +3684,9 @@ def main():
                         "files were not all downloaded is kept".format(max(1, round(PULL_EVERY / 60))))
     p.add_argument("-y", "--yes", action="store_true")
     command("ssh", cmd_ssh, "a terminal on the pod").add_argument("command", nargs="*")
+    command("tunnel", cmd_tunnel, "ComfyUI on the pod at http://127.0.0.1:8188 on this computer, until Ctrl+C").add_argument(
+        "--port", type=int, default=COMFY_PORT,
+        help="the port on this computer (default {}): another one when your own ComfyUI uses it".format(COMFY_PORT))
     command("train", cmd_train, "the pod's train command, run from here with the same words", pod=False).add_argument(
         "words", nargs=argparse.REMAINDER, help="[pod], then what the pod's train takes: `python pod.py train --help`")
     command("list", cmd_list, "every pod of the account, and which ones are recorded here", pod=False)

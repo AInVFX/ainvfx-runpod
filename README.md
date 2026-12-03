@@ -50,7 +50,7 @@ python pod.py down               # downloads, then terminates: billing stops
 - **Python 3.8 or newer.** Windows: [python.org](https://www.python.org/downloads/) or `winget install Python.Python.3.12`. macOS and Linux usually have it (`python3 --version`).
 - **Git**, to clone and update this repository. GitHub's "Download ZIP" button works too.
 - **A Runpod API key.** In the console: Account, Credentials, API Keys, Create API Key. Choose *Restricted*, set **api.runpod.io/graphql** to **Read / Write** and leave **api.runpod.ai** on **None**. `setup` stores the key in `~/.ainvfx-runpod/config.json`, readable by your account only. Never paste it in a chat or a slide. `setup` asks for this key first; a Hugging Face token (it starts with `hf_`) goes in with `setup --hf-token`, and `setup` says so if you paste one at the key prompt.
-- **`ssh`**, optional: only `pod.py ssh` uses it.
+- **`ssh`**, optional: only `pod.py ssh` and `pod.py tunnel` use it.
 
 ## Commands
 
@@ -67,6 +67,7 @@ python pod.py down               # downloads, then terminates: billing stops
 | `pull [pod]` | Downloads every new file of the pod's output folder into `outputs/<pod name>/`, and the text files of its datasets (captions and dataset configs) into `outputs/<pod name>/dataset/` |
 | `down [pod]` | Downloads, terminates, then gives the pod's cost and the credit left. A file that is not downloaded is tried three times; if one is still missing, `down` asks before it terminates. `--all` for every pod recorded here, `--no-pull` to skip the download, `--when-done` to wait first for the training run in progress on the pod, its new files downloaded at once, then every 5 minutes ([A first run](#a-first-run)) |
 | `ssh [pod]` | A terminal on the pod |
+| `tunnel [pod]` | Makes the pod's ComfyUI answer at `http://127.0.0.1:8188` on your computer, through SSH, until Ctrl+C. Tools that need a local address use it: comfy-mcp, and [Comfy Agent](#comfy-agent). `--port 8190` when your own ComfyUI already uses 8188. It needs `ssh`, the SSH key that `setup` registers, and a pod with a public SSH port, as Secure Cloud pods have |
 | `train [pod] ...` | Runs the pod's own `train` command from your computer, with the same words: `train caption`, `train prep`, `train <recipe>`, `train log`, `train status`, `train stop` ([Training a LoRA](#training-a-lora)). Its output shows here, then the files that `train caption` and `train prep` wrote are downloaded. A run's log shows the lines that matter; `train log --all` shows every line. Ctrl+C acts as in the pod's terminal, and a run that has started continues; if the connection drops, the command continues on the pod |
 | `list` | Every pod of your account, and which ones this computer knows |
 | `doctor` | Checks Python, ssh, the API key and the settings |
@@ -121,6 +122,7 @@ Three ways to change a value, from the most lasting to the most temporary:
 | `AINVFX_CUSTOM_NODES` | none | Git URLs separated by spaces, beside those `custom_nodes.json` lists for the profile; each is cloned into `custom_nodes` and its `requirements.txt` installed |
 | `AINVFX_HEALTHCHECK` | `1` | `0` skips the disk speed test at start |
 | `AINVFX_SELFTEST` | `1` | `0` skips the test image at the end (`up --no-selftest` does the same). It needs the `image` profile |
+| `AINVFX_COMFY_AGENT` | `0` | `1` starts ComfyUI with Comfy Agent (`--enable-agent`), which you open through `pod.py tunnel` ([Comfy Agent](#comfy-agent)). `0` starts ComfyUI without it |
 | `AINVFX_REPO_RAW` | the release path the template names | Repository release path: the raw GitHub URL the pod takes its files from. The template names `.../ainvfx-runpod/latest`, the newest release; a release tag, a branch or a fork works too (below) |
 
 **Your own list of models.** Copy [`models.json`](models.json) and keep its shape. In `profiles`, each profile names its entries (`@image` inside a profile means "everything of image, plus"). In `files`, each entry gives the Hugging Face `repo`, the `path` of the file in it, the `dir` under `ComfyUI/models` where it goes, its size in `gb`, and `gated: true` when the repository needs a token. Put the file where the pod can download it: a fork of this repository, a GitHub Gist (its Raw button gives the address), or a Google Drive, Dropbox or GitHub share link open to anyone with the link. Then set `AINVFX_MODELS_URL` in `settings.local.env`, or give `--models-url` for one pod. `up` reads your list before it creates the pod, and stops if the link gives a web page instead of the file. Its profiles are the ones `up` accepts; for their custom nodes, use `AINVFX_CUSTOM_NODES`, or a fork's `custom_nodes.json`. For a file needed once, the pod's terminal is enough: `cd /workspace/ComfyUI/models/<folder> && hf download <repo> <path> --local-dir .`
@@ -132,6 +134,21 @@ Three ways to change a value, from the most lasting to the most temporary:
 ## The Manager
 
 ComfyUI's **Extensions** button opens the Manager, which installs node packs and models on the running pod. The pod turns installs on before ComfyUI starts: it sets the Manager's `network_mode` to `personal_cloud` in `ComfyUI/user/__manager/config.ini`. ComfyUI listens on every address so that Runpod's proxy can reach it, and from such an address the Manager installs nothing in its default `public` mode. A pack installed this way lives on that pod only: the next pod starts clean, and `AINVFX_CUSTOM_NODES`, or a profile's line in `custom_nodes.json`, installs packs on every pod you start with it. Anyone who has the pod's address can also install a pack on it, so keep the address to yourself and terminate the pod after your session. The log says `MANAGER ON` once the Manager has loaded.
+
+## Comfy Agent
+
+**Comfy Agent** is Comfy's own AI agent: a chat panel in ComfyUI, behind the **Agent** button at the top right. You describe a workflow in words; it builds or changes the graph on the canvas, checks it, and runs it once you approve. Every pod installs it: the `comfy-agent` package that ComfyUI names in `agent_requirements.txt`, with its `go-nonfree` extra, which brings the comfy-cli build the agent needs. It is off by default (`AINVFX_COMFY_AGENT=0`), for two reasons:
+
+- **It answers only the pod's own address.** The agent refuses every request that does not come from the machine ComfyUI runs on. On the proxy address, `https://<pod id>-8188.proxy.runpod.net`, the Agent button would open, and every request after the sign-in would be refused (`403`, `agent_loopback_only`). `python pod.py tunnel` forwards the pod's ComfyUI to `http://127.0.0.1:8188` on your computer through SSH, and for ComfyUI those requests come from the pod itself.
+- **It needs your Comfy account**, signed in inside the panel, with access to the agent. The conversation goes through Comfy's online service and is paid in Comfy credits; the graphs run on the pod's GPU.
+
+To use it:
+
+1. `python pod.py up image --set AINVFX_COMFY_AGENT=1`, or the line `AINVFX_COMFY_AGENT=1` in `settings.local.env` for every pod. The pod reads the value when it starts. The log says `AGENT ON` after `COMFYUI UP`.
+2. `python pod.py tunnel`, in a terminal that you leave open.
+3. Open `http://127.0.0.1:8188`, click **Agent**, accept Comfy's terms and sign in.
+
+On Linux the agent's own sandbox is not enforced (its log says so at start), so on a pod it acts with ComfyUI's rights. Terminate the pod after a session with the agent.
 
 ## The Hugging Face token
 
@@ -397,6 +414,7 @@ The template's start command runs [`bootstrap.sh`](bootstrap.sh). Every line it 
 | The log says | It means |
 |---|---|
 | `COMFYUI UP`, then `PROXY OK` | ComfyUI runs and answers at its public address. The models still download |
+| `AGENT ON` | With `AINVFX_COMFY_AGENT=1`: Comfy Agent is ready. Open it through `python pod.py tunnel` ([Comfy Agent](#comfy-agent)) |
 | `MODELS DONE` | Every file of the profile is on the pod, with the total time and speed |
 | `TRAINERS OK` | With `train`: the trainers and the `train` command are ready |
 | `SELFTEST OK` | MOSS-Image made a test image: a thank-you poster with this repository's address. It needs the `image` profile |
@@ -424,6 +442,7 @@ The log is also written to `/workspace/ComfyUI/input/ainvfx/bootstrap.log`, so t
 
 - ComfyUI has no login, and its proxy address is public: the pod id is its only protection. The log, served at that address, holds JupyterLab's token. Keep the address to yourself, and terminate the pod when you are done.
 - Community Cloud runs on machines owned by third parties. Keep client material on Secure Cloud, or on your own computer.
+- Comfy Agent, when you turn it on, answers only requests made on the pod itself: `pod.py tunnel` reaches it through SSH, with your key. Code that runs on the pod can reach it too, and anyone with the pod's address can install a node pack there (the Manager). Terminate the pod after a session with the agent.
 - The API key is in one file readable by your account only (`chmod 600`, or an `icacls` grant on Windows). `RUNPOD_API_KEY` in the environment takes precedence, so you can avoid the file entirely.
 - The Hugging Face token stays on Runpod as a secret; pods receive it when they start.
 - Nothing survives termination: `down` downloads your results first.

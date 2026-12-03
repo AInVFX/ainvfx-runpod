@@ -11,7 +11,7 @@ carry their time as id, a `since` cursor is exclusive at one-second resolution, 
 keepalives, and the lines after SELFTEST OK never arrive on a live connection (only a fresh request serves
 them). Each test's docstring names the incident it reproduces.
 """
-import base64, hashlib, itertools, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, unittest
+import base64, hashlib, itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, unittest
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -155,6 +155,30 @@ def fake_catalog(cloud):
 
 REMOVED_NOTE = ("This server will be removed from the platform to make room for more hardware. "
                 "Please note that ALL DATA WILL BE LOST.")
+
+
+# `tunnel`'s stand-in for ssh (tests write it with this Python as its interpreter)
+FAKE_SSH = """import json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+with open(os.environ["FAKE_SSH_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+args, seconds = sys.argv[1:], float(os.environ.get("FAKE_SSH_SECONDS", "3"))
+if "-L" in args and seconds > 0:
+    class Stats(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"{}" if self.path == "/system_stats" else b"not found"
+            self.send_response(200 if self.path == "/system_stats" else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    server = HTTPServer(("127.0.0.1", int(args[args.index("-L") + 1].split(":")[0])), Stats)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    time.sleep(seconds)
+sys.exit(int(os.environ.get("FAKE_SSH_CODE", "0")))
+"""
 
 
 def pod_seconds(pod):
@@ -2641,6 +2665,97 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("this wait created no pod.", out, out)
         self.assertEqual(proc.returncode, 130, out)
         self.assertEqual(STATE["posts"], [], out)
+
+    def tunnel_env(self, seconds, code=0):
+        """A stand-in ssh first on PATH: it records its arguments and, for -L, serves ComfyUI's /system_stats on the
+        local port for `seconds`, as a tunnel to a pod would, then ends with `code`. A free port for the tunnel."""
+        bindir = os.path.join(self.home, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        for name, body in (("ssh", FAKE_SSH), ("ssh-keygen", "import sys\nsys.exit(0)\n")):   # setup looks for both
+            with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
+                f.write("#!" + sys.executable + "\n" + body)
+            os.chmod(os.path.join(bindir, name), 0o755)
+        self.env.update(PATH=bindir + os.pathsep + os.environ.get("PATH", ""), AINVFX_TUNNEL_WAIT="10",
+                        FAKE_SSH_LOG=os.path.join(self.home, "ssh.log"), FAKE_SSH_SECONDS=str(seconds),
+                        FAKE_SSH_CODE=str(code))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def ssh_calls(self):
+        path = os.path.join(self.home, "ssh.log")
+        if not os.path.exists(path):
+            return []
+        return [json.loads(l) for l in read_text(path).splitlines()]
+
+    def test_tunnel_forwards_comfyui_to_this_computer_until_ctrl_c(self):
+        """`tunnel` opens ssh -N -L <port>:127.0.0.1:8188 to the pod's public SSH port, with the key setup
+        registered, waits until ComfyUI answers through it, and says at which address. Ctrl+C closes the tunnel
+        (ssh ends) and leaves the pod running."""
+        os.makedirs(os.path.join(self.home, ".ssh"))
+        for name, text in (("id_ed25519", "a private key\n"), ("id_ed25519.pub", "ssh-ed25519 AAAAC3Nza1test tests\n")):
+            with open(os.path.join(self.home, ".ssh", name), "w", encoding="utf-8") as f:
+                f.write(text)
+        port = self.tunnel_env(seconds=60)
+        out, rc = self.run_pod("setup", "-y")
+        self.assertIn("public key registered", out, out)
+        Handler.new_pod("ainvfx-image-agent", "NVIDIA GeForce RTX 5090", "EU-CZ-1")
+        proc = subprocess.Popen([sys.executable, POD_PY, "tunnel", "fakepod1", "--port", str(port)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                env=self.env)
+        out, deadline = "", time.time() + 30
+        while "answers at" not in out and time.time() < deadline:
+            out += proc.stdout.readline()
+        self.assertIn("ComfyUI answers at http://127.0.0.1:{} on this computer until Ctrl+C".format(port), out, out)
+        (call,) = self.ssh_calls()
+        self.assertEqual(call[:3], ["-N", "-L", "{}:127.0.0.1:8188".format(port)], call)
+        self.assertEqual(call[call.index("-p") + 1], "32554", call)
+        self.assertEqual(call[-1], "root@81.27.69.177", call)
+        self.assertIn("ExitOnForwardFailure=yes", call, "a port already taken must end ssh, never leave it running")
+        self.assertEqual(call[call.index("-i") + 1], os.path.join(self.home, ".ssh", "id_ed25519"), call)
+        proc.send_signal(signal.SIGINT)
+        rest, _ = proc.communicate(timeout=30)
+        self.assertIn("Tunnel closed. The pod keeps running", rest, out + rest)
+        self.assertEqual(proc.returncode, 0, out + rest)
+        self.assertFalse(STATE["pods"]["fakepod1"]["deleted"], "Ctrl+C never terminates the pod")
+        with self.assertRaises(OSError, msg="the stand-in ssh ended with the tunnel"):
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+
+    def test_tunnel_refuses_a_port_already_used_here(self):
+        """Your own ComfyUI on 8188: `tunnel` names the port and the command with another one, and starts no ssh."""
+        self.run_pod("setup", "-y")
+        Handler.new_pod("ainvfx-image-agent", "NVIDIA GeForce RTX 5090", "EU-CZ-1")
+        port = self.tunnel_env(seconds=5)
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", port))
+            busy.listen(1)
+            out, rc = self.run_pod("tunnel", "fakepod1", "--port", str(port))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("port {} is already used on this computer".format(port), out, out)
+        self.assertIn("python pod.py tunnel fakepod1 --port {}".format(port + 2), out, out)
+        self.assertEqual(self.ssh_calls(), [], out)
+
+    def test_tunnel_explains_a_pod_without_a_public_ssh_port(self):
+        """Runpod's SSH proxy is a shell only: a pod that has nothing else gets a sentence, not an ssh that fails."""
+        self.run_pod("setup", "-y")
+        pod = Handler.new_pod("ainvfx-image-agent", "NVIDIA GeForce RTX 5090", "EU-CZ-1")
+        pod["ssh"] = {"proxy": {"host": "ssh.runpod.io", "port": 22, "username": "fakepod1-64412a84"}}
+        port = self.tunnel_env(seconds=5)
+        out, rc = self.run_pod("tunnel", "fakepod1", "--port", str(port))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("this pod has no public SSH port", out, out)
+        self.assertEqual(self.ssh_calls(), [], out)
+
+    def test_tunnel_reports_an_ssh_that_ends_at_once(self):
+        """A key the pod refuses: ssh ends at once with 255. `tunnel` says so, with what to do, and fails."""
+        self.run_pod("setup", "-y")
+        Handler.new_pod("ainvfx-image-agent", "NVIDIA GeForce RTX 5090", "EU-CZ-1")
+        port = self.tunnel_env(seconds=0, code=255)
+        out, rc = self.run_pod("tunnel", "fakepod1", "--port", str(port))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("the tunnel closed (ssh ended with code 255)", out, out)
+        self.assertNotIn("answers at", out, out)
+        self.assertNotIn("Traceback", out, out)
 
 
 if __name__ == "__main__":

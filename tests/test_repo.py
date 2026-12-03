@@ -215,6 +215,45 @@ class Repo(unittest.TestCase):
             out = subprocess.run(args, input=url, stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
             self.assertEqual(out.strip(), pod.direct_url(url), url)
 
+    def bash(self, script):
+        return subprocess.run(["bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, check=True)
+
+    def test_bootstrap_sh_starts_comfy_agent_only_when_asked_and_present(self):
+        """AINVFX_COMFY_AGENT=1 adds --enable-agent when the ComfyUI tag has Comfy Agent (its agent_requirements.txt);
+        0 starts ComfyUI with 1.10.2's flags; a tag without the agent never gets the flag, which it would refuse."""
+        block = "COMFY_FLAGS=(" + BOOTSTRAP.split("\nCOMFY_FLAGS=(", 1)[1].split("\nif ! curl", 1)[0]
+        flags = ["--listen", "0.0.0.0", "--port", "8188", "--enable-manager", "--preview-method", "auto"]
+        for agent, has_file, extra in (("1", True, ["--enable-agent"]), ("1", False, []), ("0", True, [])):
+            comfy = tempfile.mkdtemp(prefix="ainvfx-comfy-")
+            try:
+                if has_file:
+                    with open(os.path.join(comfy, "agent_requirements.txt"), "w") as f:
+                        f.write("comfy-agent\n")
+                r = self.bash('warn() { echo "Warning: $*" >&2; }\nPORT=8188\nCOMFY=%s\nTAG=v0.46.4\nCOMFY_AGENT=%s\n'
+                              '%s\nprintf "%%s\\n" "${COMFY_FLAGS[@]}"\n' % (comfy, agent, block))
+            finally:
+                shutil.rmtree(comfy)
+            self.assertEqual(r.stdout.split(), flags + extra, (agent, has_file))
+            self.assertEqual("has no Comfy Agent" in r.stderr, agent == "1" and not has_file, r.stderr)
+
+    def test_bootstrap_sh_installs_comfy_agent_with_its_comfy_cli(self):
+        """A ComfyUI with agent_requirements.txt gets Comfy Agent and its go-nonfree extra in one install: the bare
+        package brings no comfy-cli, and the agent does not start without it. A ComfyUI without the file gets nothing."""
+        block = BOOTSTRAP.split("\n  if [ -f $COMFY/agent_requirements.txt ]; then\n", 1)[1].split("\n  fi\n", 1)[0]
+        block = "if [ -f $COMFY/agent_requirements.txt ]; then\n" + block + "\nfi\n"
+        for has_file in (True, False):
+            comfy = tempfile.mkdtemp(prefix="ainvfx-comfy-")
+            try:
+                if has_file:
+                    with open(os.path.join(comfy, "agent_requirements.txt"), "w") as f:
+                        f.write("comfy-agent\n")
+                r = self.bash('uvi() { printf "%%s\\n" "$@"; }\nwarn() { echo "Warning: $*"; }\nCOMFY=%s\n%s' % (comfy, block))
+            finally:
+                shutil.rmtree(comfy)
+            expected = ["-r", comfy + "/agent_requirements.txt", "comfy-agent[go-nonfree]"] if has_file else []
+            self.assertEqual(r.stdout.split("\n")[:-1] if r.stdout else [], expected, has_file)
+
 
 if __name__ == "__main__":
     unittest.main()
