@@ -20,7 +20,7 @@ Three data files drive them: **`settings.env`** holds every choice the pod makes
 | Template | The public Runpod template `4i789znkrd` ("AInVFX bootcamp ComfyUI"): the container image, the ports, the environment variables and the start command. Every pod is created from it, in the browser or by `pod.py`. |
 | Release | A git tag `vX.Y.Z` of this repository. |
 | Release path | `AINVFX_REPO_RAW`: the raw GitHub URL a pod takes `bootstrap.sh`, `models.json` and `train.py` from. The template names `https://raw.githubusercontent.com/AInVFX/ainvfx-runpod/latest`, a branch that the workflow `latest.yml` moves to each published release. |
-| Profile | A named set of model files in `models.json`: `image`, `3d`, `video`, `train`. `AINVFX_PROFILE` joins several with `+`. |
+| Profile | A named set of model files in `models.json`: `image`, `3d`, `video`, `audio`, `train`. `AINVFX_PROFILE` joins several with `+`. |
 | Training family | The base files of one kind of training (`zimage`, `qwen_edit`, `moss`, `ltx`), named by role in the `training` part of `models.json`. The first run that needs them downloads them. |
 | Recipe | One kind of LoRA in `train.py`: its training family, its data, its trainer and its settings. |
 | Run | One training job, written into `ComfyUI/output/train/<run>/`. A chain (`--then`) is one job with several stages, one run each. |

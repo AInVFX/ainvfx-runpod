@@ -19,7 +19,7 @@
 # the pod's address can read it, so the address stays private.
 #
 # Environment variables, all optional (settings.env documents them; the defaults are the course's):
-#   AINVFX_PROFILE        image · 3d · video · ltxbf16 · train, several joined by + (image+3d), or all (without ltxbf16). Default image
+#   AINVFX_PROFILE        image · 3d · video · audio · ltxbf16 · train, several joined by + (image+3d), or all (without ltxbf16). Default image
 #   AINVFX_COMFY_TAG      the ComfyUI git tag or branch. Default v0.47.1
 #   AINVFX_PYTHON         default 3.13
 #   AINVFX_TORCH          the PyTorch packages, with pip flags if wanted. Default: torch torchvision torchaudio

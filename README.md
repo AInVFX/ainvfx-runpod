@@ -85,15 +85,17 @@ A profile is a set of models in [`models.json`](models.json), with the custom no
 | `image` | Z-Image, Qwen-Image-Edit, ControlNet, SAM 3.1, BiRefNet, SeedVR2, the Qwen-Image-2512 panorama set, FLUX 3 Image Klein, MOSS-Image and its colour and depth control | RTX 5090 (32 GB) | 118 GB | 170 GB |
 | `3d` | TRELLIS.2, Pixal3D, TripoSplat and Idol, SAM 3D Body, MoGe, BiRefNet | RTX 5090 | 36 GB | 100 GB |
 | `video` | LTX 2.5 and its IC-LoRAs (LoRAs that follow a reference video: ainvfx-fluid and LTX Ripple among them), the temporal upscaler (twice the frame rate, the third stage of Lightricks' DFR), the distilled LoRA (the second stage of a two-stage render, when the full model makes the first), SDPose (the pose reader for union control), SeedVR2 7B fp16, RIFE | RTX PRO 6000 (96 GB) | 113 GB | 170 GB |
+| `audio` | ACE-Step 1.5, a music model: a song or an instrumental track from a description and lyrics, with its two text encoders and its VAE | RTX 5090 | 10 GB | 100 GB |
 | `ltxbf16` | LTX 2.5's dev model and its text encoder in bf16, the full-precision files (`video` has them in int8), with the two VAEs; beside `video`: `up video+ltxbf16`. Not in `all` | RTX PRO 6000 | 70 GB | 120 GB |
 | `train` | the two trainers ([Training a LoRA](#training-a-lora)) | RTX PRO 6000 | none at start, up to 70 GB per run | 190 GB |
 | `image+3d` | | RTX 5090 | 152 GB | 210 GB |
 | `image+video` | | RTX PRO 6000 | 231 GB | 300 GB |
+| `image+video+audio` | | RTX PRO 6000 | 241 GB | 310 GB |
 | `image+train` | | RTX PRO 6000 | 118 GB, then up to 70 GB per run | 320 GB |
 | `video+train` | | RTX PRO 6000 | 113 GB, then up to 68 GB per run | 310 GB |
 | `video+ltxbf16` | | RTX PRO 6000 | 182 GB | 240 GB |
 | `image+video+ltxbf16` | | RTX PRO 6000 | 300 GB | 380 GB |
-| `all` | | RTX PRO 6000 | 265 GB, then up to 68 GB per run | 490 GB |
+| `all` | | RTX PRO 6000 | 275 GB, then up to 68 GB per run | 500 GB |
 
 A combination rents the GPU of its largest profile. The disk is 115% of the models plus 30 GB for the environment, rounded up to 10 GB and never under 100 GB. With `train`, it counts the largest recipe's base files, plus 70 GB for the trainers, the caption model, caches and checkpoints. `up` computes the disk from the list the pod will download, yours included, and prints it before it creates anything; `--disk` overrides it.
 

@@ -954,12 +954,16 @@ class Helpers(unittest.TestCase):
         self.assertEqual(pod.parse_profiles("image"), ["image"])
         self.assertEqual(pod.parse_profiles("3d+image"), ["image", "3d"])
         self.assertEqual(pod.parse_profiles("image, video,train"), ["image", "video", "train"])
-        self.assertEqual(pod.parse_profiles("all"), ["image", "3d", "video", "ltxbf16", "train"])
-        self.assertEqual(pod.parse_profiles("all", None, ["ltxbf16"]), ["image", "3d", "video", "train"])
-        self.assertEqual(pod.parse_profiles("all+ltxbf16", None, ["ltxbf16"]), ["image", "3d", "video", "train", "ltxbf16"])
+        self.assertEqual(pod.parse_profiles("all"), ["image", "3d", "video", "audio", "ltxbf16", "train"])
+        self.assertEqual(pod.parse_profiles("all", None, ["ltxbf16"]), ["image", "3d", "video", "audio", "train"])
+        self.assertEqual(pod.parse_profiles("all+ltxbf16", None, ["ltxbf16"]),
+                         ["image", "3d", "video", "audio", "train", "ltxbf16"])
+        self.assertEqual(pod.parse_profiles("audio+video+image"), ["image", "video", "audio"])
         self.assertEqual(pod.parse_profiles("ltxbf16+video"), ["video", "ltxbf16"])
         self.assertEqual(pod.profile_spec(["video", "ltxbf16"])["gpu"], "NVIDIA RTX PRO 6000 Blackwell Server Edition")
         self.assertEqual(pod.profile_spec(["image"])["gpu"], "NVIDIA GeForce RTX 5090")
+        self.assertEqual(pod.profile_spec(["audio"])["gpu"], "NVIDIA GeForce RTX 5090")
+        self.assertEqual(pod.profile_spec(["image", "video", "audio"])["gpu"], "NVIDIA RTX PRO 6000 Blackwell Server Edition")
         self.assertEqual(pod.profile_spec(["image", "3d"])["gpu"], "NVIDIA GeForce RTX 5090")
         self.assertEqual(pod.profile_spec(["image", "video"])["gpu"], "NVIDIA RTX PRO 6000 Blackwell Server Edition")
         self.assertEqual(pod.profile_spec(["image", "video"])["vram"], 96)
@@ -1102,7 +1106,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(pod.profile_spec(["train"])["gb"], round(largest), "the course's list: its largest family")
 
     def test_profiles(self):
-        self.assertEqual(sorted(pod.PROFILES), ["3d", "image", "ltxbf16", "train", "video"])
+        self.assertEqual(sorted(pod.PROFILES), ["3d", "audio", "image", "ltxbf16", "train", "video"])
 
     def test_names_match_exactly(self):
         """`up` names a pod ainvfx-<profiles>-<MMDD-HHMM>, or ainvfx-<profiles>-<its --name>: only those match."""

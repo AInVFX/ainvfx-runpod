@@ -5,7 +5,7 @@ One file, Python 3.8 or newer, standard library only. Windows, macOS and Linux.
 
   python pod.py setup              once: Runpod API key, nearest data centers, SSH key (optional)
   python pod.py setup --hf-token   store your Hugging Face token as a Runpod secret (gated models)
-  python pod.py up image           create a pod; profiles: image, 3d, video, train, joined by + (image+3d), or all
+  python pod.py up image           create a pod; profiles: image, 3d, video, audio, train, joined by + (image+3d), or all
   python pod.py status [pod]       GPU, data center, cost so far, ComfyUI address, last log lines
   python pod.py logs [pod]         follow the pod's log until READY
   python pod.py open [pod]         open ComfyUI in your browser
@@ -109,10 +109,11 @@ PROFILES = {
     "image": dict(vram=32, gpu="NVIDIA GeForce RTX 5090"),
     "3d":    dict(vram=32, gpu="NVIDIA GeForce RTX 5090"),
     "video": dict(vram=96, gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition"),
+    "audio": dict(vram=32, gpu="NVIDIA GeForce RTX 5090"),
     "ltxbf16": dict(vram=96, gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition"),
     "train": dict(vram=96, gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition"),
 }
-PROFILE_ORDER = ["image", "3d", "video", "ltxbf16", "train"]
+PROFILE_ORDER = ["image", "3d", "video", "audio", "ltxbf16", "train"]
 # A profile of a models list of your own (a fork, --models-url) that PROFILES does not name rents the image profile's GPU.
 OTHER_PROFILE = dict(vram=32, gpu="NVIDIA GeForce RTX 5090")
 # Beside the GPUs that fit the profile, `up` offers a few others in stock, created only when you choose one by number:
@@ -3633,7 +3634,7 @@ def main():
 
     p = command("up", cmd_up, "create a pod", pod=False)
     p.add_argument("profile", nargs="?", default="image",
-                   help="which models the pod downloads: image, 3d, video, train, several joined by + (image+3d), "
+                   help="which models the pod downloads: image, 3d, video, audio, train, several joined by + (image+3d), "
                         "or all (default image)")
     p.add_argument("--name", help="a name for this pod, to run several pods of one profile (`up train --name jar-lora`)")
     p.add_argument("--gpu", action="append", metavar="NAME",
