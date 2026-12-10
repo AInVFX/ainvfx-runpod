@@ -99,7 +99,7 @@ A profile is a set of models in [`models.json`](models.json), with the custom no
 
 A combination rents the GPU of its largest profile. The disk is 115% of the models plus 30 GB for the environment, rounded up to 10 GB and never under 100 GB. With `train`, it counts the largest recipe's base files, plus 70 GB for the trainers, the caption model, caches and checkpoints. `up` computes the disk from the list the pod will download, yours included, and prints it before it creates anything; `--disk` overrides it.
 
-**The custom nodes of a profile.** [`custom_nodes.json`](custom_nodes.json) lists, under a profile's name, the git URLs of the custom nodes that profile installs at start, each with its `requirements.txt`. A combination installs those of each of its profiles, and `AINVFX_CUSTOM_NODES` adds more. A profile lists the packs its models need in the course's graphs: `video` installs Lightricks' ComfyUI-LTXVideo, for the LTX 2.5 IC-LoRA graphs (Tiled Fusion, SDR to HDR, motion track). `up` prints the profile's custom nodes before it creates the pod.
+**The custom nodes of a profile.** [`custom_nodes.json`](custom_nodes.json) lists, under a profile's name, the git URLs of the custom nodes that profile installs at start, each with its `requirements.txt`. A combination installs those of each of its profiles, and `AINVFX_CUSTOM_NODES` adds more. A profile lists the packs its models need in the course's graphs: `video` installs Lightricks' ComfyUI-LTXVideo, for the LTX 2.5 IC-LoRA graphs (Tiled Fusion, SDR to HDR, motion track). Each custom node installs at its latest commit; `URL@REF` pins a tag, a branch or a commit, in `custom_nodes.json` and in `AINVFX_CUSTOM_NODES` alike (`https://github.com/kijai/ComfyUI-KJNodes@2a64f59`). `up` prints the profile's custom nodes before it creates the pod.
 
 ## Your own settings
 
@@ -108,7 +108,7 @@ Every choice the pod makes is one line of [`settings.env`](settings.env). The va
 Three ways to change a value, from the most lasting to the most temporary:
 
 1. **`settings.local.env`**, a file you create next to `settings.env`, with the same `KEY=value` lines. Each key there replaces the same key of `settings.env`. Git ignores it, so `git pull` never touches it. Do not edit `settings.env` itself: `git pull` would stop on your change.
-2. **`up --set AINVFX_KEY=VALUE`**, repeatable, for one pod: `python pod.py up image --set AINVFX_COMFY_TAG=master`.
+2. **`up --set AINVFX_KEY=VALUE`**, repeatable, for one pod: `python pod.py up image --set AINVFX_COMFY_TAG=v0.48.1` pins that pod to one ComfyUI release.
 3. **`up --models-url URL`**, a shortcut for `--set AINVFX_MODELS_URL=URL`.
 
 `up` prints every value that differs from `settings.env` before it creates the pod, and `doctor` shows them all. Values with spaces need no quotes; lines starting with `#` are comments.
@@ -116,12 +116,12 @@ Three ways to change a value, from the most lasting to the most temporary:
 | Variable | Default | What it sets |
 |---|---|---|
 | `AINVFX_PROFILE` | `image` | The profiles to download. `up <profiles>` sets it for you |
-| `AINVFX_COMFY_TAG` | `v0.47.1` | The ComfyUI release: a git tag, or a branch (`master` for the latest commit) |
+| `AINVFX_COMFY_TAG` | `latest` | The ComfyUI release. `latest`: the newest release, read once when the pod installs (a restart keeps it; a new pod reads again). A git tag pins a release (`v0.48.1`); a branch works too (`master` for the latest commit) |
 | `AINVFX_PYTHON` | `3.13` | The Python of the pod's environment, installed by uv |
 | `AINVFX_TORCH` | `torch torchvision torchaudio` | The PyTorch packages, with pip flags if wanted (`--pre ...` for nightlies) |
 | `AINVFX_TORCH_INDEX` | `https://download.pytorch.org/whl/cu130` | The wheel index PyTorch comes from (`.../whl/nightly/cu130` for nightlies) |
 | `AINVFX_MODELS_URL` | the `models.json` of `AINVFX_REPO_RAW` | Your own list of models (below) |
-| `AINVFX_CUSTOM_NODES` | none | Git URLs separated by spaces, beside those `custom_nodes.json` lists for the profile; each is cloned into `custom_nodes` and its `requirements.txt` installed |
+| `AINVFX_CUSTOM_NODES` | none | Git URLs separated by spaces, beside those `custom_nodes.json` lists for the profile; each is cloned into `custom_nodes` at its latest commit (`URL@REF` pins a tag, a branch or a commit) and its `requirements.txt` installed |
 | `AINVFX_HEALTHCHECK` | `1` | `0` skips the disk speed test at start |
 | `AINVFX_SELFTEST` | `1` | `0` skips the test image at the end (`up --no-selftest` does the same). It needs the `image` profile |
 | `AINVFX_COMFY_AGENT` | `0` | `1` starts ComfyUI with Comfy Agent (`--enable-agent`), which you open through `pod.py tunnel` ([Comfy Agent](#comfy-agent)). `0` starts ComfyUI without it |

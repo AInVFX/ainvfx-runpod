@@ -5,7 +5,8 @@
 # Every line it prints starts with [AINVFX]. In order:
 #   0. Runpod's own /start.sh in the background: SSH and JupyterLab are up within seconds
 #   1. health check: GPU and driver (580 or newer), disk write and read speed
-#   2. install: uv, Python, PyTorch for CUDA 13.0, ComfyUI at a pinned tag, the Manager, Comfy Agent, the custom nodes
+#   2. install: uv, Python, PyTorch for CUDA 13.0, ComfyUI at its newest release (or at the tag AINVFX_COMFY_TAG
+#      names), the Manager, Comfy Agent, the custom nodes at their latest commit (or at a pin)
 #   3. start ComfyUI for Runpod's proxy on port 8188           -> COMFYUI UP, PROXY OK
 #      with AINVFX_COMFY_AGENT=1: Comfy Agent too              -> AGENT ON
 #   4. the models of the profile, from models.json             -> MODELS DONE
@@ -20,13 +21,15 @@
 #
 # Environment variables, all optional (settings.env documents them; the defaults are the course's):
 #   AINVFX_PROFILE        image · 3d · video · audio · ltxbf16 · train, several joined by + (image+3d), or all (without ltxbf16). Default image
-#   AINVFX_COMFY_TAG      the ComfyUI git tag or branch. Default v0.47.1
+#   AINVFX_COMFY_TAG      latest (default): ComfyUI's newest release, read once when the pod installs. A git tag
+#                         pins a release (v0.48.1); a branch works too (master for the latest commit)
 #   AINVFX_PYTHON         default 3.13
 #   AINVFX_TORCH          the PyTorch packages, with pip flags if wanted. Default: torch torchvision torchaudio
 #   AINVFX_TORCH_INDEX    default https://download.pytorch.org/whl/cu130
 #   AINVFX_MODELS_URL     where models.json comes from (a raw link, or a Drive, Dropbox or GitHub share link)
 #   AINVFX_CUSTOM_NODES   git URLs of custom nodes, separated by spaces, beside those custom_nodes.json lists
-#                         for the profile. Default: none
+#                         for the profile. Each installs at its latest commit; URL@REF pins a tag, a branch or
+#                         a commit. Default: none
 #   AINVFX_HEALTHCHECK    1 measures the disk (default); 0 skips it
 #   AINVFX_SELFTEST       1 renders the test image (default); 0 skips it
 #   AINVFX_COMFY_AGENT    1 starts ComfyUI with Comfy Agent (--enable-agent), for a page opened through
@@ -59,7 +62,7 @@ if [ "$MODE" != "all" ]; then
 fi
 
 PROFILE="${AINVFX_PROFILE:-image}"
-TAG="${AINVFX_COMFY_TAG:-v0.47.1}"
+TAG="${AINVFX_COMFY_TAG:-latest}"
 COMFY_AGENT="${AINVFX_COMFY_AGENT:-0}"
 PY="${AINVFX_PYTHON:-3.13}"
 TORCH="${AINVFX_TORCH:-torch torchvision torchaudio}"
@@ -175,6 +178,40 @@ access_summary() {   # the gated files that did not come, with the page of each 
     say "ACTION NEEDED · $SKIPPED gated file(s) skipped: this pod has no Hugging Face token. Store a Read token as the Runpod secret huggingface_token (python pod.py setup --hf-token), accept the licence on each page below, then create a new pod:"
     print_links "$NOTOKEN_REPOS"
   fi
+}
+
+# ComfyUI's release, and a custom node's pin.
+COMFY_URL=https://github.com/Comfy-Org/ComfyUI
+# The newest ComfyUI release: the highest vX.Y.Z tag of its repository. Other tags (a release candidate, `latest`) do
+# not count. Prints nothing when GitHub cannot be read.
+latest_comfy_tag() {
+  git ls-remote --tags --refs "$COMFY_URL" 'v*' 2>/dev/null \
+    | sed -n 's#^.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' | sort -V | tail -1
+}
+# A custom node is a git URL, or URL@REF to pin a tag, a branch or a commit: sets NODE_URL and NODE_REF (empty: the
+# latest commit). The text after the last @ is a pin only when it holds no / and no : (git@host:org/repo has none).
+split_node() {
+  NODE_URL=$1; NODE_REF=""
+  case "$1" in
+    *@*) NODE_REF="${1##*@}"
+         case "$NODE_REF" in */*|*:*|"") NODE_REF="" ;; *) NODE_URL="${1%@*}" ;; esac ;;
+  esac
+}
+# fetch_node <git url> <pin, or nothing> <folder>: the node's latest commit, or the tag, branch or commit of its pin.
+# A failed fetch leaves no folder, so a restart tries again.
+fetch_node() {
+  if [ -z "$2" ]; then
+    if git clone --quiet --depth 1 "$1" "$3" 2>/dev/null; then return 0; fi
+  elif (
+    if ! { mkdir -p "$3" && cd "$3" && git init --quiet && git remote add origin "$1"; }; then exit 1; fi
+    # a tag, a branch or a full commit hash comes alone, in one shallow fetch; a short hash needs the history
+    if git fetch --quiet --depth 1 origin "$2" 2>/dev/null; then git checkout --quiet FETCH_HEAD
+    else git fetch --quiet --tags origin 2>/dev/null && git checkout --quiet "$2" 2>/dev/null; fi
+  ); then
+    return 0
+  fi
+  rm -rf "$3"
+  return 1
 }
 
 # The trainers, for the profile train, each at the commit the course tested and in its own environment, beside
@@ -387,6 +424,24 @@ for url in $PROFILE_NODES $CUSTOM_NODES; do
   case " $NODES " in *" $url "*) ;; *) NODES="${NODES:+$NODES }$url" ;; esac
 done
 [ -n "$NODES" ] && say "custom nodes: $NODES"
+# AINVFX_COMFY_TAG=latest: the newest release, read once. The pod keeps the release it read first, so a restart never
+# changes ComfyUI in the middle of a session; a new pod reads again. A pinned tag or a branch forgets that choice.
+if [ "$TAG" = latest ]; then
+  if [ -s $VENV/.ainvfx_comfy_latest ]; then
+    TAG=$(cat $VENV/.ainvfx_comfy_latest)
+  else
+    TAG=$(latest_comfy_tag)
+    if [ -z "$TAG" ]; then
+      TAG=master
+      warn "ComfyUI's newest release could not be read from GitHub: installing the latest commit of master instead"
+    else
+      printf '%s\n' "$TAG" > $VENV/.ainvfx_comfy_latest
+    fi
+  fi
+  say "ComfyUI: the newest release is $TAG (AINVFX_COMFY_TAG=latest; a tag there pins a release)"
+else
+  rm -f $VENV/.ainvfx_comfy_latest
+fi
 # One marker per set of install settings. Runpod restarts a pod whose settings are edited: another ComfyUI tag,
 # PyTorch or list of custom nodes then installs again, and the same settings skip the install.
 MARK=$VENV/.ainvfx_install_${TAG}_py${PY}_$(printf '%s|%s|%s' "$TORCH" "$TORCH_INDEX" "$NODES" | cksum | cut -d' ' -f1)
@@ -398,7 +453,7 @@ if [ ! -f "$MARK" ] || [ ! -f $COMFY/main.py ]; then
   # git init + fetch instead of git clone: works in a folder that already holds models (a restart)
   if [ ! -d $COMFY/.git ]; then
     mkdir -p $COMFY
-    (cd $COMFY && git init --quiet && git remote add origin https://github.com/Comfy-Org/ComfyUI) \
+    (cd $COMFY && git init --quiet && git remote add origin "$COMFY_URL") \
       || warn "git init of ComfyUI failed"
   fi
   (cd $COMFY && git fetch --quiet --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG" && git checkout --quiet "$TAG") \
@@ -419,11 +474,15 @@ if [ ! -f "$MARK" ] || [ ! -f $COMFY/main.py ]; then
   fi
   uvi -U huggingface_hub || warn "huggingface_hub install failed: model downloads will fail"
   # the custom nodes (the profile's, then AINVFX_CUSTOM_NODES): cloned into custom_nodes, their requirements installed
-  for url in $NODES; do
-    name=$(basename "${url%.git}")
+  for item in $NODES; do
+    split_node "$item"
+    name=$(basename "${NODE_URL%.git}")
     if [ ! -d "$COMFY/custom_nodes/$name" ]; then
-      if git clone --quiet --depth 1 "$url" "$COMFY/custom_nodes/$name"; then say "custom node $name installed"
-      else warn "custom node $url could not be cloned"; fi
+      if fetch_node "$NODE_URL" "$NODE_REF" "$COMFY/custom_nodes/$name"; then
+        say "custom node $name installed (${NODE_REF:-its latest commit})"
+      else
+        warn "custom node $NODE_URL could not be cloned${NODE_REF:+ at $NODE_REF}"
+      fi
     fi
     [ -f "$COMFY/custom_nodes/$name/requirements.txt" ] && (uvi -r "$COMFY/custom_nodes/$name/requirements.txt" \
         || warn "the requirements of $name failed")

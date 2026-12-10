@@ -17,30 +17,37 @@ jobs:
       - run: pip install pyflakes shellcheck-py vermin
       - run: python -m pyflakes pod.py train.py tests
       - run: shellcheck bootstrap.sh
-      - run: vermin --no-tips --violations -t=3.8- pod.py tests/test_pod.py tests/test_repo.py
+      - run: vermin --no-tips --violations -t=3.8- pod.py tests/test_pod.py tests/test_repo.py tests/shard.py
 
+  # The tests take about ten minutes in one piece. tests/shard.py splits them into parts of equal time, and the
+  # matrix runs the parts side by side. To change the number of parts, change the list and the number together
+  # (tests/test_repo.py checks that they agree).
   tests:
-    name: Tests (Python ${{ matrix.python }})
+    name: Tests (Python ${{ matrix.python }}, part ${{ matrix.part }} of 6)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python: ["3.12", "3.14"]
+        part: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+      - run: python tests/shard.py ${{ matrix.part }} 6
 
   pod-py38:
-    name: pod.py on Python 3.8 (the oldest Python a participant may have)
+    name: pod.py on Python 3.8, the oldest Python a participant may have (part ${{ matrix.part }} of 5)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install uv
-      - run: uv run --no-project --python 3.8 python -m unittest -v test_pod test_repo
-        working-directory: tests
+      - run: uv run --no-project --python 3.8 python tests/shard.py ${{ matrix.part }} 5 test_pod test_repo

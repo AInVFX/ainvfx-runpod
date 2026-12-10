@@ -11,6 +11,7 @@ is created.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -253,6 +254,92 @@ class Repo(unittest.TestCase):
                 shutil.rmtree(comfy)
             expected = ["-r", comfy + "/agent_requirements.txt", "comfy-agent[go-nonfree]"] if has_file else []
             self.assertEqual(r.stdout.split("\n")[:-1] if r.stdout else [], expected, has_file)
+
+    def function_of(self, name):
+        """One function of bootstrap.sh, as text, to run alone in bash."""
+        return name + "() {" + BOOTSTRAP.split("\n" + name + "() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+
+    def test_bootstrap_sh_reads_the_newest_comfyui_release(self):
+        """AINVFX_COMFY_TAG=latest installs the highest vX.Y.Z tag of ComfyUI's repository. 0.100.0 comes after 0.99.9.
+        A release candidate, a tag without its v and the tag `latest` never count. With GitHub out of reach the
+        function prints nothing, and the pod then says so and installs master."""
+        script = "COMFY_URL=x\n" + self.function_of("latest_comfy_tag") + "latest_comfy_tag\n"
+        tags = ["v0.9.2", "v0.48.0", "v0.48.1", "v0.48.1-rc1", "latest", "v0.100.0-beta", "0.50.0", "v0.47.5"]
+
+        def newest(names):
+            listing = "".join("{:040x}\trefs/tags/{}\n".format(n + 1, t) for n, t in enumerate(names))
+            return subprocess.run(["bash", "-c", 'git() { printf "%s" "$LISTING"; }\n' + script], stdout=subprocess.PIPE,
+                                  env=dict(os.environ, LISTING=listing), universal_newlines=True, check=True).stdout.strip()
+        self.assertEqual(newest(tags), "v0.48.1")
+        self.assertEqual(newest(tags + ["v0.99.9", "v0.100.0"]), "v0.100.0")
+        self.assertEqual(newest(["latest", "v1.0.0-rc2"]), "")
+        self.assertEqual(self.bash("git() { return 128; }\n" + script).stdout.strip(), "")
+        self.assertIn('TAG="${AINVFX_COMFY_TAG:-latest}"', BOOTSTRAP)
+
+    def test_bootstrap_sh_reads_a_custom_node_pin(self):
+        """A custom node is a git URL, or URL@REF to pin a tag, a branch or a commit. An @ that belongs to the URL (an
+        SSH address, a user name before the host) is no pin."""
+        script = self.function_of("split_node") + 'split_node "$1"; printf "%s\\n%s\\n" "$NODE_URL" "$NODE_REF"'
+        for item, url, ref in (
+                ("https://github.com/kijai/ComfyUI-KJNodes", "https://github.com/kijai/ComfyUI-KJNodes", ""),
+                ("https://github.com/kijai/ComfyUI-KJNodes@2a64f59", "https://github.com/kijai/ComfyUI-KJNodes", "2a64f59"),
+                ("https://github.com/kijai/ComfyUI-KJNodes.git@v1.5.6", "https://github.com/kijai/ComfyUI-KJNodes.git", "v1.5.6"),
+                ("git@github.com:kijai/ComfyUI-KJNodes.git", "git@github.com:kijai/ComfyUI-KJNodes.git", ""),
+                ("https://me@example.org/me/nodes", "https://me@example.org/me/nodes", ""),
+                ("https://github.com/kijai/ComfyUI-KJNodes@", "https://github.com/kijai/ComfyUI-KJNodes@", "")):
+            out = subprocess.run(["bash", "-c", script, "bash", item], stdout=subprocess.PIPE, universal_newlines=True,
+                                 check=True).stdout.split("\n")
+            self.assertEqual(out[:2], [url, ref], item)
+
+    def test_bootstrap_sh_fetches_a_custom_node_at_its_latest_commit_or_at_its_pin(self):
+        """Without a pin a custom node comes at the latest commit of its default branch; with URL@REF, at that tag,
+        branch or commit, a short hash included. A pin the repository does not have leaves no folder behind, so the
+        pod warns and a restart tries again."""
+        work = tempfile.mkdtemp(prefix="ainvfx-node-")
+        try:
+            src = os.path.join(work, "src")
+            os.mkdir(src)
+            git = "git -c user.name=t -c user.email=t@example.org -c init.defaultBranch=main -C " + shlex.quote(src)
+            self.bash("{0} init --quiet && echo one > {1}/v && {0} add v && {0} commit --quiet -m one && {0} tag v1 && "
+                      "echo two > {1}/v && {0} commit --quiet -am two".format(git, shlex.quote(src)))
+            first = self.bash(git + " rev-parse --short v1").stdout.strip()
+            script = self.function_of("fetch_node") + 'fetch_node "$1" "$2" "$3"; echo "rc=$?"'
+            for ref, expected in (("", "two"), ("v1", "one"), ("main", "two"), (first, "one")):
+                dest = os.path.join(work, "node-" + (ref or "latest"))
+                r = subprocess.run(["bash", "-c", script, "bash", src, ref, dest], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, universal_newlines=True, check=True)
+                self.assertIn("rc=0", r.stdout, r.stderr)
+                with open(os.path.join(dest, "v")) as f:
+                    self.assertEqual(f.read().strip(), expected, ref)
+            dest = os.path.join(work, "node-missing")
+            r = subprocess.run(["bash", "-c", script, "bash", src, "no-such-tag", dest], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True, check=True)
+            self.assertIn("rc=1", r.stdout)
+            self.assertFalse(os.path.exists(dest))
+        finally:
+            shutil.rmtree(work)
+
+    def test_ci_runs_every_test_once_across_its_parts(self):
+        """CI runs the tests in parts, side by side (tests/shard.py). Each job of tests.yml lists the parts 1 to N and
+        asks shard.py for N; shard.py's parts hold every test exactly once, whatever their number."""
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        import shard
+        workflow = read(".github/workflows/tests.yml")
+        jobs = re.findall(r"part: \[([\d, ]+)\].*?shard\.py \$\{\{ matrix\.part \}\} (\d+)([ \w]*)\n", workflow, re.S)
+        self.assertEqual(len(jobs), 2, "the two test jobs of tests.yml run through tests/shard.py")
+        for listed, count, modules in jobs:
+            self.assertEqual([int(n) for n in listed.split(",")], list(range(1, int(count) + 1)), modules)
+            modules = modules.split()
+            if not modules and sys.version_info < (3, 11):
+                continue    # test_train.py needs Python 3.11: the job on Python 3.8 names its two modules
+            ids = shard.test_ids(modules)
+            for parts in (1, int(count), int(count) + 3):
+                split, total = shard.plan(ids, parts)
+                self.assertEqual(sorted(i for p in split for i in p), sorted(ids), (modules, parts))
+                self.assertEqual(len(split), parts)
+            known = shard.read_durations()
+            self.assertGreater(len([i for i in ids if i in known]), len(ids) // 2,
+                               "tests/durations.json knows too few tests: run python tests/shard.py --record")
 
 
 if __name__ == "__main__":
